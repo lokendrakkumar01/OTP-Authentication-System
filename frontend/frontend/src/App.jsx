@@ -34,7 +34,7 @@ function App() {
     const widgetId = import.meta.env.VITE_MSG91_WIDGET_ID
     const tokenAuth = import.meta.env.VITE_MSG91_TOKEN_AUTH
     if (!widgetId || !tokenAuth) return
-    const init = () => window.initSendOTP?.({ widgetId, tokenAuth, exposeMethods: true, success: () => {}, failure: (error) => console.error('MSG91 widget error', error) })
+    const init = () => window.initSendOTP?.({ widgetId, tokenAuth, exposeMethods: true, captchaRenderId: 'msg91-captcha', success: () => {}, failure: (error) => console.error('MSG91 widget error', error) })
     const existing = document.querySelector('script[data-msg91-widget]')
     if (existing) {
       if (window.initSendOTP) init()
@@ -63,18 +63,38 @@ function App() {
     if (!/^[6-9]\d{9}$/.test(digits)) return toast.error('Enter a valid 10-digit Indian mobile number.')
     if (!window.sendOtp) return toast.error('MSG91 widget is not ready. Check your widget settings and reload.')
     setBusy(true)
+    let completed = false
+    const timeout = window.setTimeout(() => {
+      if (completed) return
+      completed = true
+      setBusy(false)
+      toast.error('MSG91 is taking too long. Check your messages before trying again.')
+    }, 25000)
+    const finish = () => {
+      if (completed) return false
+      completed = true
+      window.clearTimeout(timeout)
+      return true
+    }
+    const sent = (data) => {
+      if (!finish()) return
+      const requestId = data?.message || data?.reqId || data?.request_id
+      if (typeof requestId === 'string') window.__otpReqId = requestId
+      setBusy(false)
+      setStage('otp')
+      setRemaining(30)
+      toast.success('OTP sent. Check your messages.')
+    }
+    const failed = (error) => {
+      if (!finish()) return
+      setBusy(false)
+      toast.error(error?.message || 'MSG91 could not send the OTP.')
+    }
     try {
-      window.sendOtp(`91${digits}`, (data) => {
-        setBusy(false)
-        setStage('otp')
-        setRemaining(30)
-        toast.success('OTP sent. Check your messages.')
-        if (data?.message && typeof data.message === 'string') window.__otpReqId = data.message
-      }, (error) => {
-        setBusy(false)
-        toast.error(error?.message || 'MSG91 could not send the OTP.')
-      })
+      const result = window.sendOtp(`91${digits}`, sent, failed)
+      if (result && typeof result.then === 'function') result.then(sent, failed)
     } catch (error) {
+      finish()
       setBusy(false)
       toast.error(error.message || 'Could not start OTP verification.')
     }
@@ -85,8 +105,27 @@ function App() {
     if (!/^\d{6}$/.test(otp)) return toast.error('Enter the 6-digit OTP.')
     if (!window.verifyOtp) return toast.error('MSG91 widget is not ready. Reload and try again.')
     setBusy(true)
+    let completed = false
+    const timeout = window.setTimeout(() => {
+      if (completed) return
+      completed = true
+      setBusy(false)
+      toast.error('OTP verification timed out. Please try again.')
+    }, 25000)
+    const finish = () => {
+      if (completed) return false
+      completed = true
+      window.clearTimeout(timeout)
+      return true
+    }
+    const failed = (error) => {
+      if (!finish()) return
+      setBusy(false)
+      toast.error(error?.message || 'That OTP could not be verified.')
+    }
     try {
-      window.verifyOtp(otp, async (data) => {
+      const verified = async (data) => {
+        if (!finish()) return
         try {
           const accessToken = data?.message || data?.token || data?.accessToken
           if (!accessToken) throw new Error('MSG91 did not return a verification token.')
@@ -95,11 +134,11 @@ function App() {
           toast.success('Your number is verified. Welcome!')
         } catch (error) { toast.error(error.message) }
         finally { setBusy(false) }
-      }, (error) => {
-        setBusy(false)
-        toast.error(error?.message || 'That OTP could not be verified.')
-      }, window.__otpReqId)
+      }
+      const result = window.verifyOtp(otp, verified, failed, window.__otpReqId)
+      if (result && typeof result.then === 'function') result.then(verified, failed)
     } catch (error) {
+      finish()
       setBusy(false)
       toast.error(error.message || 'Could not verify this OTP.')
     }
@@ -108,7 +147,25 @@ function App() {
   const resendOtp = () => {
     if (remaining || !window.retryOtp) return
     setBusy(true)
-    window.retryOtp(null, () => { setBusy(false); setRemaining(30); toast.success('A new OTP is on its way.') }, (error) => { setBusy(false); toast.error(error?.message || 'Could not resend OTP.') }, window.__otpReqId)
+    let completed = false
+    const timeout = window.setTimeout(() => {
+      if (completed) return
+      completed = true
+      setBusy(false)
+      toast.error('Resending OTP timed out. Check your messages before trying again.')
+    }, 25000)
+    const finish = () => {
+      if (completed) return false
+      completed = true
+      window.clearTimeout(timeout)
+      return true
+    }
+    const sent = () => { if (finish()) { setBusy(false); setRemaining(30); toast.success('A new OTP is on its way.') } }
+    const failed = (error) => { if (finish()) { setBusy(false); toast.error(error?.message || 'Could not resend OTP.') } }
+    try {
+      const result = window.retryOtp(null, sent, failed, window.__otpReqId)
+      if (result && typeof result.then === 'function') result.then(sent, failed)
+    } catch (error) { finish(); setBusy(false); toast.error(error.message || 'Could not resend OTP.') }
   }
 
   const logout = async () => {
@@ -126,7 +183,7 @@ function App() {
           {!ready ? <div className="loading"><LoaderCircle className="spin" size={24} /><span>Checking your session…</span></div> : user ? <div className="welcome-state"><div className="success-icon"><Check size={26} /></div><div className="step-label">SIGNED IN</div><h2>Welcome back.</h2><p className="form-subtitle">Your number <strong>+{user.phone}</strong> is verified and your session is secure.</p><div className="session-box"><span className="session-dot" /> Active secure session <span>Protected</span></div><button className="primary-button" onClick={logout}>Sign out <LogOut size={16} /></button></div> : <>
             {stage === 'otp' && <button className="back-button" onClick={() => { setStage('phone'); setOtp('') }}><ArrowLeft size={15} /> Change number</button>}
             <div className="form-symbol">{stage === 'phone' ? <Phone size={21} /> : <ShieldCheck size={21} />}</div><div className="step-label">{stage === 'phone' ? 'WELCOME BACK' : 'ONE LAST STEP'}</div><h2>{stage === 'phone' ? 'Sign in' : 'Check your phone'}</h2><p className="form-subtitle">{stage === 'phone' ? 'Enter your number and we’ll text you a secure sign-in code.' : <>We sent a 6-digit code to <strong>+91 {phone}</strong>.</>}</p>
-            {stage === 'phone' ? <form onSubmit={requestOtp}><label className="field-label" htmlFor="phone">Mobile number</label><div className="phone-field"><span className="country-code">🇮🇳 <span>+91</span><i /></span><input id="phone" inputMode="numeric" autoComplete="tel-national" maxLength={10} placeholder="00000 00000" value={phone} onChange={(event) => setPhone(event.target.value.replace(/\D/g, '').slice(0, 10))} required /></div><button className="primary-button" disabled={busy || phone.length !== 10}>{busy ? <><LoaderCircle className="spin" size={17} /> Sending code…</> : <>Continue <ArrowRight size={17} /></>}</button></form> : <form onSubmit={verifyOtp}><label className="field-label" htmlFor="otp">Verification code</label><input className="otp-input" id="otp" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="• • • • • •" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} required /><div className="resend-row">{remaining > 0 ? <span>Resend code in <b>00:{String(remaining).padStart(2, '0')}</b></span> : <span>Didn’t receive a code?</span>}<button type="button" onClick={resendOtp} disabled={remaining > 0 || busy}>Resend</button></div><button className="primary-button" disabled={busy || otp.length !== 6}>{busy ? <><LoaderCircle className="spin" size={17} /> Verifying…</> : <>Verify &amp; sign in <ArrowRight size={17} /></>}</button></form>}
+            {stage === 'phone' ? <form onSubmit={requestOtp}><label className="field-label" htmlFor="phone">Mobile number</label><div className="phone-field"><span className="country-code">🇮🇳 <span>+91</span><i /></span><input id="phone" inputMode="numeric" autoComplete="tel-national" maxLength={10} placeholder="00000 00000" value={phone} onChange={(event) => setPhone(event.target.value.replace(/\D/g, '').slice(0, 10))} required /></div><div id="msg91-captcha" className="captcha-slot" /><button className="primary-button" disabled={busy || phone.length !== 10}>{busy ? <><LoaderCircle className="spin" size={17} /> Sending code…</> : <>Continue <ArrowRight size={17} /></>}</button></form> : <form onSubmit={verifyOtp}><label className="field-label" htmlFor="otp">Verification code</label><input className="otp-input" id="otp" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="• • • • • •" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} required /><div className="resend-row">{remaining > 0 ? <span>Resend code in <b>00:{String(remaining).padStart(2, '0')}</b></span> : <span>Didn’t receive a code?</span>}<button type="button" onClick={resendOtp} disabled={remaining > 0 || busy}>Resend</button></div><button className="primary-button" disabled={busy || otp.length !== 6}>{busy ? <><LoaderCircle className="spin" size={17} /> Verifying…</> : <>Verify &amp; sign in <ArrowRight size={17} /></>}</button></form>}
             <div className="form-footer"><LockKeyhole size={13} /><span>Your connection is encrypted and your data stays private.</span></div>
           </>}
         </div><div className="copyright">© 2026 Verity. Secure by design.</div></div>
