@@ -6,6 +6,11 @@ export async function verifyMsg91AccessToken(accessToken) {
     body: JSON.stringify({ 'access-token': accessToken }),
   })
   const result = await response.json().catch(() => ({}))
+  if (response.status === 401 || response.status === 403 || /authenticationfailure|invalid auth/i.test(String(result.message || ''))) {
+    const error = new Error('MSG91 rejected the backend Auth Key. Check MSG91_AUTH_KEY in backend/.env, then restart the backend.')
+    error.status = 503
+    throw error
+  }
   if (!response.ok || result.type !== 'success' || !result.message) throw new Error('MSG91 could not validate this OTP token.')
   return String(result.message)
 }

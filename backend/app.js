@@ -15,8 +15,9 @@ app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'verity-
 app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false }), authRoutes)
 app.use((error, _req, res, _next) => {
   console.error(error)
-  const message = error.message?.includes('Set MSG91_AUTH_KEY') ? error.message : 'The server could not complete this request.'
-  res.status(error.message?.includes('Set MSG91_AUTH_KEY') ? 503 : 500).json({ message })
+  const configurationError = error.message?.includes('Set MSG91_AUTH_KEY') || error.message?.includes('MSG91 rejected the backend Auth Key')
+  const message = configurationError ? error.message : 'The server could not complete this request.'
+  res.status(error.status || (configurationError ? 503 : 500)).json({ message })
 })
 
 export default app
